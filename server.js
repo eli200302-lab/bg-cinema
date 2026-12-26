@@ -154,20 +154,40 @@ builder.defineCatalogHandler(async ({ type, id }) => {
 
   const candidates = [...items.values()].slice(0, 40);
 
-  const checked = await Promise.all(
-    candidates.map(async item => ({
-      item,
-      valid: await checkItem(item, type, category.mode)
-    }))
-  );
-
-  return {
+  const checked = await mapLimit(
+  candidates,
+  5,
+  async item => ({
+    item,
+    valid: await checkItem(item, type, category.mode)
+  })
+);
+ return {
     metas: checked
       .filter(x => x.valid)
       .map(x => x.item)
   };
 });
+async function mapLimit(items, limit, fn) {
+  const results = new Array(items.length);
+  let index = 0;
 
+  async function worker() {
+    while (index < items.length) {
+      const current = index++;
+      results[current] = await fn(items[current]);
+    }
+  }
+
+  await Promise.all(
+    Array.from(
+      { length: Math.min(limit, items.length) },
+      () => worker()
+    )
+  );
+
+  return results;
+}
 builder.defineStreamHandler(async ({ type, id }) => {
   try {
     const streams = await getStreams(type, id);
