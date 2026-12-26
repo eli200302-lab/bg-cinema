@@ -4,29 +4,48 @@ const { addonBuilder, serveHTTP } = require("stremio-addon-sdk");
 const CATALOG_URL =
   "https://7a82163c306e-stremio-netflix-catalog-addon.baby-beamup.club";
 
-const TORRENTIO_URL =
-  "https://torrentio.strem.fun";
+const TORRENTIO_URL = "https://torrentio.strem.fun";
 
 const providers = ["nfx", "hbm", "dnp", "amp", "atp"];
 
 const categories = [
-  { id: "bg-movies-audio", type: "movie", mode: "audio", name: "🇧🇬 Филми с българско аудио" },
-  { id: "bg-movies-subs", type: "movie", mode: "subs", name: "🇧🇬 Филми с български субтитри" },
-  { id: "bg-series-audio", type: "series", mode: "audio", name: "🇧🇬 Сериали с българско аудио" },
-  { id: "bg-series-subs", type: "series", mode: "subs", name: "🇧🇬 Сериали с български субтитри" }
+  {
+    id: "bg-movies-audio",
+    type: "movie",
+    mode: "audio",
+    name: "🇧🇬 Филми с българско аудио"
+  },
+  {
+    id: "bg-movies-subs",
+    type: "movie",
+    mode: "subs",
+    name: "🇧🇬 Филми с български субтитри"
+  },
+  {
+    id: "bg-series-audio",
+    type: "series",
+    mode: "audio",
+    name: "🇧🇬 Сериали с българско аудио"
+  },
+  {
+    id: "bg-series-subs",
+    type: "series",
+    mode: "subs",
+    name: "🇧🇬 Сериали с български субтитри"
+  }
 ];
 
 const manifest = {
   id: "org.bgcinema.addon",
-  version: "1.0.0",
+  version: "1.0.1",
   name: "🇧🇬 BG Cinema",
-  description: "Филми и сериали с българско аудио и субтитри",
+  description: "Български филми и сериали",
   resources: ["catalog", "stream"],
   types: ["movie", "series"],
-  catalogs: categories.map(c => ({
-    type: c.type,
-    id: c.id,
-    name: c.name
+  catalogs: categories.map(category => ({
+    type: category.type,
+    id: category.id,
+    name: category.name
   })),
   idPrefixes: ["tt"]
 };
@@ -43,11 +62,13 @@ async function getJSON(url) {
   }
 
   const response = await fetch(url, {
-    signal: AbortSignal.timeout(10000)
+    signal: AbortSignal.timeout(15000)
   });
 
   if (!response.ok) {
-    throw new Error(`Upstream error: ${response.status}`);
+    throw new Error(
+      `HTTP ${response.status}: ${url}`
+    );
   }
 
   const data = await response.json();
@@ -84,14 +105,14 @@ function classify(stream) {
 }
 
 function sortStreams(streams) {
-  return streams.sort((a, b) => {
+  return [...streams].sort((a, b) => {
     const A = classify(a);
     const B = classify(b);
 
     return (
       Number(B.audio) - Number(A.audio) ||
-      B.quality - A.quality ||
-      Number(B.subs) - Number(A.subs)
+      Number(B.subs) - Number(A.subs) ||
+      B.quality - A.quality
     );
   });
 }
@@ -101,7 +122,7 @@ async function getStreams(type, id) {
     `${TORRENTIO_URL}/stream/${type}/${encodeURIComponent(id)}.json`
   );
 
-  return data.streams || [];
+  return Array.isArray(data.streams) ? data.streams : [];
 }
 
 async function getCatalog(type, provider) {
@@ -109,31 +130,21 @@ async function getCatalog(type, provider) {
     `${CATALOG_URL}/catalog/${type}/${provider}.json`
   );
 
-  return data.metas || [];
+  return Array.isArray(data.metas) ? data.metas : [];
 }
 
-async function checkItem(item, type, mode) {
-  if (!item.id || !item.id.startsWith("tt")) return false;
+// CATALOG HANDLER
+// Временно показва филмите без езиков филтър,
+// за да проверим дали източниците връщат съдържание.
 
-  try {
-    const streams = await getStreams(type, item.id);
-
-    return streams.some(stream => {
-      const language = classify(stream);
-      return mode === "audio"
-        ? language.audio
-        : language.subs;
-    });
-  } catch {
-    return false;
-  }
-}
 builder.defineCatalogHandler(async ({ type, id }) => {
   const category = categories.find(
     c => c.id === id && c.type === type
   );
 
-  if (!category) return { metas: [] };
+  if (!category) {
+    return { metas: [] };
+  }
 
   const results = await Promise.allSettled(
     providers.map(provider => getCatalog(type, provider))
@@ -141,50 +152,61 @@ builder.defineCatalogHandler(async ({ type, id }) => {
 
   const items = new Map();
 
-  for (const result of results) {
-    if (result.status !== "fulfilled") continue;
+  results.forEach((result, index) => {
+    if (result.status === "rejected") {
+      console.error(
+        `Catalog error (${providers[index]}):`,
+        result.reason?.message || result.reason
+      );
+      return;
+    }
 
     for (const item of result.value) {
-      if (item.id && !items.has(item.id)) {
+      if (
+        item &&
+        typeof item.id === "string" &&
+        item.id.startsWith("tt") &&
+        !items.has(item.id)
+      ) {
         items.set(item.id, item);
       }
     }
-  }
+  });
 
-  return {
-    metas: [...items.values()].slice(0, 100)
-  };
-});
+  const metas = [...items.values()].slice(0, 100);
 
-async function mapLimit(items, limit, fn) {
-  const results = new Array(items.length);
-  let index = 0;
-
-  async function worker() {
-    while (index < items.length) {
-      const current = index++;
-      results[current] = await fn(items[current]);
-    }
-  }
-
-  await Promise.all(
-    Array.from(
-      { length: Math.min(limit, items.length) },
-      () => worker()
-    )
+  console.log(
+    `BG Cinema: ${id} returned ${metas.length} items`
   );
 
-  return results;
-}
+  return { metas };
+});
+
+// STREAM HANDLER
+
 builder.defineStreamHandler(async ({ type, id }) => {
   try {
     const streams = await getStreams(type, id);
-    return { streams: sortStreams(streams) };
+
+    console.log(
+      `Streams found for ${id}: ${streams.length}`
+    );
+
+    return {
+      streams: sortStreams(streams)
+    };
+
   } catch (error) {
-    console.error("Torrentio error:", error.message);
+    console.error(
+      "Torrentio error:",
+      error.message
+    );
+
     return { streams: [] };
   }
 });
+
+// SERVER
 
 const port = process.env.PORT || 7000;
 
