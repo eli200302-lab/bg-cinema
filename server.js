@@ -1,4 +1,3 @@
-
 const { addonBuilder, serveHTTP } = require("stremio-addon-sdk");
 
 const CATALOG_URL =
